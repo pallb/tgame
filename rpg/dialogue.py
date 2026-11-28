@@ -33,6 +33,8 @@ FOLLOWUP_PROMPT = (
     "Use it only for context. The listed replies are the only current evidence."
 )
 
+DEFAULT_OPENING_QUESTION = "What do you know?"
+
 
 def available_replies(pack: Pack, state: State, npc: str, greeting: str,
                       *, focus: bool = False) -> dict[str, str]:
@@ -50,33 +52,53 @@ def available_replies(pack: Pack, state: State, npc: str, greeting: str,
             replies["introduce"] = style.get("focused_introduction", greeting)
         if "name" in style:
             replies["name"] = f"My name is {style['name']}."
-        for topic_id, topic in style.get("topics", {}).items():
-            if (not state.flags.issuperset(topic.get("requires_flags", []))
-                    or not state.flags.isdisjoint(topic.get("unless_flags", []))):
-                continue
-            required_items = topic.get("any_items", [])
-            if required_items and state.inventory.isdisjoint(required_items):
-                continue
-            replies[f"topic_{topic_id}"] = topic["reply"]
+    for topic_id, topic in style.get("topics", {}).items():
+        if (not state.flags.issuperset(topic.get("requires_flags", []))
+                or not state.flags.isdisjoint(topic.get("unless_flags", []))):
+            continue
+        required_items = topic.get("any_items", [])
+        if required_items and state.inventory.isdisjoint(required_items):
+            continue
+        replies[f"topic_{topic_id}"] = topic["reply"]
     return replies
 
 
-def conversation_topics(npc: str, replies: dict[str, str], pack: Pack) -> list[tuple[str, str]]:
+def conversation_topics(npc: str, replies: dict[str, str], pack: Pack) -> list[tuple[str, str, str]]:
     style = pack.dialogue_style.get(npc, {})
-    topics = [("What you know", style.get("opening_question", "What do you know about the merchant?"))] if "introduce" in replies else []
+    topics = []
+    if "introduce" in replies:
+        question = style.get("opening_question", DEFAULT_OPENING_QUESTION)
+        topics.append(("introduce", "What you know", question))
     for topic_id, topic in style.get("topics", {}).items():
         question = topic.get("question")
-        if question and f"topic_{topic_id}" in replies:
-            topics.append((topic.get("label", question), question))
+        reply_id = f"topic_{topic_id}"
+        if question and reply_id in replies:
+            topics.append((reply_id, topic.get("label", question), question))
     for reply_id, question in style.get("recall_questions", {}).items():
         if reply_id in replies:
-            topics.append(("Evidence you showed", question))
+            topics.append((reply_id, question, question))
     return topics
+
+
+def match_question(npc: str, question: str, replies: dict[str, str], pack: Pack) -> str | None:
+    def normalize(text: str) -> tuple[str, ...]:
+        return tuple(re.findall(r"\w+", text.casefold().replace("’", "'").replace("'", "")))
+
+    asked = normalize(question)
+    for reply_id, _, canonical in conversation_topics(npc, replies, pack):
+        if asked == normalize(canonical):
+            return reply_id
+    style = pack.dialogue_style.get(npc, {})
+    aliases = {"introduce": style.get("opening_aliases", [])}
+    aliases.update({f"topic_{key}": topic.get("aliases", []) for key, topic in style.get("topics", {}).items()})
+    matches = [reply_id for reply_id, phrases in aliases.items()
+               if reply_id in replies and any(asked == normalize(phrase) for phrase in phrases)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def rewrite_choice(provider, pack: Pack, state: State, npc: str, choice: str, question: str, line: str) -> str:
     style = pack.dialogue_style.get(npc)
-    if not style or choice == "unsure":
+    if not style or not style.get("voice") or choice == "unsure":
         return line
     topic = style.get("topics", {}).get(choice.removeprefix("topic_"), {}) if choice.startswith("topic_") else {}
     if topic.get("fixed"):

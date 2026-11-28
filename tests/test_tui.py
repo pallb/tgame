@@ -71,7 +71,7 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             await game.dialogue_worker.wait()
             await pilot.pause()
             self.assertEqual(provider.question, "Where is the merchant?")
-            self.assertEqual(set(provider.replies), {"introduce", "unsure"})
+            self.assertEqual(set(provider.replies), {"introduce", "unsure", "topic_help"})
             self.assertEqual(game.state.flags, {"horses"})
             self.assertEqual(game.state.inventory, set())
             self.assertEqual(game.state.turn, 1)
@@ -114,7 +114,7 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
         game = self.new_game(provider=provider, character_voice=True, show_startup=False)
         async with game.run_test():
             game.apply_command(Command("move", "river"))
-            game.ask("mara Is that a lockbox?")
+            game.ask("mara Is there a lockbox here?")
             await game.dialogue_worker.wait()
             self.assertNotIn("topic_cellar_key", provider.replies)
             self.assertIn("topic_locked_door", provider.replies)
@@ -150,15 +150,48 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             game.screen.query_one("#question", Input).value = "How many were there?"
             await pilot.press("enter")
             await game.dialogue_worker.wait()
-            self.assertEqual(provider.calls[0], ("What did you hear by the river?", None))
-            self.assertEqual(provider.calls[1][0], "How many were there?")
-            self.assertEqual(provider.calls[1][1]["question"], provider.calls[0][0])
+            self.assertEqual(len(provider.calls), 1)
+            self.assertEqual(provider.calls[0][0], "How many were there?")
+            self.assertEqual(provider.calls[0][1]["question"], "What did you hear by the river?")
             self.assertEqual(game.state.turn, 1)
             await pilot.press("escape")
             self.assertNotIsInstance(game.screen, Conversation)
             await pilot.click("#local-actions", offset=(3, 2))
             self.assertIsInstance(game.screen, Conversation)
             self.assertTrue(any("How many were there?" in line.plain for line in game.screen.history))
+
+    async def test_scripted_topic_click_and_transcript_reflow(self):
+        from rich.text import Text
+        from textual.widgets import Input, OptionList, Static
+
+        from rpg.engine import Command
+        from rpg.terminal_art import TerminalArt
+
+        game = self.new_game(show_startup=False)
+        game.pack.portraits["garrick"] = TerminalArt("Portrait of Garrick", ("  **  ",) * 10)
+        async with game.run_test(size=(80, 24)) as pilot:
+            game.dispatch(Command("chat", "garrick"))
+            await pilot.pause()
+            topics = game.screen.query_one("#topics", OptionList)
+            self.assertEqual(topics.option_count, 2)
+            self.assertGreaterEqual(topics.size.height, 2)
+            topics.highlighted = 1
+            topics.focus()
+            await pilot.press("enter")
+            transcript = game.screen.query_one("#transcript", Static)
+            self.assertIn("show the merchant trusted me", transcript.content.plain)
+            self.assertFalse(game.state.flags)
+            self.assertTrue(game.screen.query_one("#question", Input).has_focus)
+
+            game.screen.write(Text("A long reply with more than one line of text. " * 8))
+            await pilot.pause()
+            wide_height = transcript.size.height
+            self.assertGreater(wide_height, 3)
+            await pilot.resize_terminal(58, 22)
+            await pilot.pause()
+            self.assertGreater(transcript.size.height, wide_height)
+            exchanges = game.screen.query_one("#exchanges")
+            self.assertLessEqual(exchanges.virtual_size.width, exchanges.scrollable_content_region.width)
 
     async def test_evidence_board_labels_guess_and_opens_local_witness_question(self):
         from textual.widgets import Button, Input, RichLog

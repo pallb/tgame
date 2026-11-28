@@ -15,6 +15,8 @@ ART_OPTIONS = ("alt", "width", "height", "mode", "crop", "contrast", "style")
 
 def art_source(root: Path, entry: dict) -> Path:
     root = root.resolve()
+    if entry.get("source") in (None, ""):
+        raise ValueError(f"Assign an image source to art slot {entry['id']} first.")
     source = (root / entry["source"]).resolve()
     if not source.is_relative_to(root):
         raise ValueError(f"Art source for {entry['id']} is outside the author project.")
@@ -53,8 +55,9 @@ def compile_project(project: dict, *, root: Path | None = None, variant: str | N
     facts = unique_ids(project["clues"], "clue", {"title", "kind", "text", "certainty", "source",
                                                   "location", "witness", "question", "subjects", "links"})
     items = unique_ids(project.get("items", []), "item", {"name", "source"})
-    characters = unique_ids(project["characters"], "character", {"name", "voice", "opening_question",
-                                                               "location", "opening_reply", "reveals"})
+    dialogue_fields = ("name", "voice", "opening_question", "opening_aliases", "topics")
+    characters = unique_ids(project["characters"], "character",
+                            {*dialogue_fields, "location", "opening_reply", "reveals"})
     puzzles = project.get("puzzles", [])
     playtests = project.get("playtests", {})
     if variant is not None:
@@ -79,7 +82,7 @@ def compile_project(project: dict, *, root: Path | None = None, variant: str | N
         rules.append({key: value for key, value in action.items() if key in action_fields})
     dialogue_style = {}
     for npc, character in characters.items():
-        dialogue_style[npc] = {key: character[key] for key in ("name", "voice", "opening_question")
+        dialogue_style[npc] = {key: character[key] for key in dialogue_fields
                                if key in character}
         rules.append({
             "location": character["location"], "verb": "talk", "target": npc,
@@ -171,24 +174,28 @@ def compile_project(project: dict, *, root: Path | None = None, variant: str | N
 def compile_assets(entries, root: Path | None, characters: dict, locations: dict) -> dict:
     if not entries:
         return {}
-    if root is None:
-        raise ValueError("A project directory is required to resolve source images.")
-    root = root.resolve()
     assets, portraits, scenes = {}, {}, {}
+    targets = set()
     for asset_id, entry in unique_ids(entries, "art", {"id", "source", "portrait", "scene", *ART_OPTIONS}).items():
-        source = art_source(root, entry)
         npc, location = entry.get("portrait"), entry.get("scene")
         if (npc is None) == (location is None):
             raise ValueError(f"Assign {asset_id} to one character portrait or one location scene.")
-        if npc is not None:
-            if npc not in characters or npc in portraits:
-                raise ValueError(f"Unknown character or duplicate portrait: {npc}")
-            portraits[npc] = asset_id
-        else:
-            if location not in locations or location in scenes:
-                raise ValueError(f"Unknown location or duplicate scene: {location}")
-            scenes[location] = asset_id
-        assets[asset_id] = convert_image(source, **art_options(entry)).as_data()
+        kind, target, known, manifest = (
+            ("portrait", npc, characters, portraits) if npc is not None
+            else ("scene", location, locations, scenes)
+        )
+        if target not in known or (kind, target) in targets:
+            label = "character" if npc is not None else "location"
+            raise ValueError(f"Unknown {label} or duplicate {kind}: {target}")
+        targets.add((kind, target))
+        if entry.get("source") in (None, ""):
+            continue
+        if root is None:
+            raise ValueError("A project directory is required to resolve source images.")
+        assets[asset_id] = convert_image(art_source(root, entry), **art_options(entry)).as_data()
+        manifest[target] = asset_id
+    if not assets:
+        return {}
     return {"assets": assets, "portraits": portraits, "scenes": scenes}
 
 

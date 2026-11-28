@@ -13,7 +13,7 @@ from rpg.saves import Save
 @unittest.skipUnless(find_spec("textual"), "Textual is optional")
 class StudioTest(unittest.IsolatedAsyncioTestCase):
     async def test_browse_for_project_and_export_destination(self):
-        from textual.widgets import Input, OptionList, TabbedContent
+        from textual.widgets import Input, OptionList, TabbedContent, TextArea
 
         from rpg.studio import Studio, TEMPLATE
 
@@ -49,8 +49,27 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.project, project)
 
                     tabs = app.query_one(TabbedContent)
+                    self.assertTrue(await pilot.click("#gallery"))
+                    await settle()
+                    self.assertTrue(await pilot.click("#locations"))
+                    self.assertTrue(await pilot.click("#generate-slots"))
+                    await settle()
+                    art = json.loads(app.query_one("#editor", TextArea).text)
+                    self.assertCountEqual([slot["portrait"] for slot in art],
+                                          [character["id"] for character in data["characters"]])
+                    self.assertTrue(all(slot["source"] is None for slot in art))
+                    self.assertTrue(await pilot.click("#gallery"))
+                    await settle()
+                    self.assertEqual(len(app.screen.slots), len(art))
+                    await pilot.press("escape")
+                    await settle()
+                    await pilot.press("ctrl+s")
+                    await settle()
+                    self.assertEqual(json.loads(project.read_bytes())["art"], art)
                     self.assertTrue(await pilot.click(tabs.get_tab("playtest")))
+                    await settle()
                     self.assertTrue(await pilot.click("#export"))
+                    await settle()
                     self.assertTrue(await pilot.click("#browse-0"))
                     await settle()
                     await pilot.press("escape")

@@ -6,14 +6,14 @@ from dataclasses import replace
 from rich.text import Text
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen
 from textual.suggester import SuggestFromList
 from textual.widgets import Button, Footer, Input, OptionList, RichLog, Static
 
 from .__main__ import COMMAND_HELP
 from .dialogue import (
-    VOICE_SELECTION_PROMPT, DialogueProvider, available_replies, conversation_topics, rewrite_choice,
+    VOICE_SELECTION_PROMPT, DialogueProvider, available_replies, conversation_topics, match_question, rewrite_choice,
 )
 from .engine import Character, Command, Evidence, Pack, State
 from .saves import Save
@@ -343,11 +343,11 @@ class PresentEvidence(AdventurePanel):
 
 
 class Conversation(AdventurePanel):
-    def __init__(self, npc: str, topics: list[tuple[str, str]], history: list[Text],
+    def __init__(self, npc: str, history: list[Text],
                  question: str = "", portrait: TerminalArt | None = None):
         super().__init__()
         self.npc = npc
-        self.topics = topics
+        self.topics: list[tuple[str, str, str]] = []
         self.history = history
         self.question = question
         self.portrait = portrait
@@ -356,20 +356,20 @@ class Conversation(AdventurePanel):
         with Vertical(classes="panel conversation"):
             yield Static(f"Talking to {self.npc.title()}", classes="panel_title")
             with Horizontal(id="conversation-body"):
-                yield RichLog(id="exchanges", wrap=True)
-                with Vertical(id="conversation-topics"):
+                with VerticalScroll(id="exchanges"):
                     if self.portrait:
-                        yield Static(art_render(self.portrait, 15), id="portrait")
+                        yield Static(art_render(self.portrait, 24), id="portrait")
+                    yield Static(id="transcript")
+                with Vertical(id="conversation-topics"):
                     yield Static("Topics")
-                    yield OptionList(*(Text(label) for label, _ in self.topics), id="topics")
+                    yield OptionList(id="topics")
                     yield Button("Show evidence", id="show-evidence", disabled=True)
             yield Static(id="witness-memory")
             yield Input(value=self.question, placeholder=f"Ask {self.npc.title()} a question", id="question")
             yield Footer()
 
     def on_mount(self):
-        for line in self.history:
-            self.query_one("#exchanges", RichLog).write(line)
+        self.refresh_transcript()
         field = self.query_one("#question", Input)
         field.focus()
         field.cursor_position = len(field.value)
@@ -386,14 +386,24 @@ class Conversation(AdventurePanel):
         options = self.query_one("#topics", OptionList)
         selected = options.highlighted or 0
         options.clear_options()
-        options.add_options(Text(label) for label, _ in self.topics)
+        options.add_options(Text(label) for _, label, _ in self.topics)
         if self.topics:
             options.highlighted = min(selected, len(self.topics) - 1)
 
     def write(self, line: Text):
         self.history.append(line)
         del self.history[:-24]
-        self.query_one("#exchanges", RichLog).write(line)
+        self.refresh_transcript()
+
+    def refresh_transcript(self):
+        transcript = Text(no_wrap=False, overflow="fold")
+        for line in self.history:
+            if transcript:
+                transcript.append("\n")
+            transcript.append(line)
+        self.query_one("#transcript", Static).update(transcript)
+        if self.history:
+            self.call_after_refresh(self.query_one("#exchanges", VerticalScroll).scroll_end, animate=False)
 
     def on_input_submitted(self, event: Input.Submitted):
         event.stop()
@@ -407,7 +417,8 @@ class Conversation(AdventurePanel):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected):
         event.stop()
-        self.app.ask(f"{self.npc} {self.topics[event.option_index][1]}")
+        reply_id, _, question = self.topics[event.option_index]
+        self.app.ask(f"{self.npc} {question}", choice=reply_id)
         self.query_one("#question", Input).focus()
 
     def on_button_pressed(self, event: Button.Pressed):
@@ -468,14 +479,15 @@ class Adventure(App):
     .reference-details { width: 1fr; height: 100%; padding: 0 1; border-left: solid #49644c; }
     #evidence-actions { height: auto; }
     .conversation { width: 86; height: 20; }
+    .conversation .panel_title { padding: 0 1; }
     #conversation-body { height: 1fr; min-height: 3; }
-    #exchanges { width: 1fr; padding: 0 1; }
+    #exchanges { width: 1fr; height: 100%; padding: 0 1; overflow-x: hidden; }
+    #transcript { width: 100%; height: auto; }
     #conversation-topics { width: 29%; min-width: 17; padding: 0 1; border-left: solid #49644c; }
     #conversation-topics Static { height: 1; color: #e4bd73; }
     #conversation-topics #topics { height: 1fr; max-height: 100%; }
     #show-evidence { width: 100%; }
     #witness-memory { height: auto; color: #8bb498; }
-    #conversation-topics #portrait { height: auto; max-height: 7; }
     """
 
     def __init__(self, pack: Pack, save: Save, *, provider: DialogueProvider | None = None,
@@ -630,9 +642,7 @@ class Adventure(App):
             self.write(preview.message)
             return
         npc = command.target
-        replies = available_replies(self.pack, self.state, npc, preview.message, focus=self.character_voice)
-        topics = conversation_topics(npc, replies, self.pack)
-        self.push_screen(Conversation(npc, topics, self.conversation_history.setdefault(npc, []), question,
+        self.push_screen(Conversation(npc, self.conversation_history.setdefault(npc, []), question,
                                       self.pack.portraits.get(npc)))
 
     def browse_history(self, offset: int):
@@ -702,7 +712,7 @@ class Adventure(App):
             case _:
                 self.apply_command(command)
 
-    def ask(self, target: str):
+    def ask(self, target: str, *, choice: str | None = None):
         parts = target.split(maxsplit=1)
         if len(parts) != 2:
             self.write("Use /ask <person> <question>.")
@@ -716,27 +726,34 @@ class Adventure(App):
         if not preview.accepted:
             self.write(preview.message)
             return
-        if self.provider is None:
-            self.apply_command(command)
-            return
         if self.dialogue_worker and not self.dialogue_worker.is_finished:
             self.write("A reply is pending. Press Esc to cancel it.")
             return
         self.write(f"> Ask {npc.title()}: {question}", "#8bb498")
+        replies = available_replies(self.pack, self.state, npc, preview.message, focus=self.character_voice)
+        if choice not in replies:
+            choice = match_question(npc, question, replies, self.pack)
+        topics = self.pack.dialogue_style.get(npc, {}).get("topics", {})
+        fixed = choice and choice.startswith("topic_") and topics[choice.removeprefix("topic_")].get("fixed")
+        if self.provider is None or (choice is not None and (fixed or not self.character_voice)):
+            self.finish_reply(command, question, replies, choice or "unsure")
+            return
         if self.preload_worker and not self.preload_worker.is_finished:
             self.write("Waiting for the local model to finish loading…", "#8bb498")
         else:
             self.write(f"{npc.title()} considers your question…", "#8bb498")
-        self.dialogue_worker = self.run_worker(self.answer(command, question, self.state, preview.message))
+        self.dialogue_worker = self.run_worker(
+            self.answer(command, question, self.state, replies, choice)
+        )
 
     def action_cancel_dialogue(self):
         if self.dialogue_worker and not self.dialogue_worker.is_finished:
             self.dialogue_worker.cancel()
             self.write("Dialogue cancelled.", "#8bb498")
 
-    async def answer(self, command: Command, question: str, snapshot: State, greeting: str):
+    async def answer(self, command: Command, question: str, snapshot: State,
+                     replies: dict[str, str], choice: str | None):
         npc = command.target
-        replies = available_replies(self.pack, snapshot, npc, greeting, focus=self.character_voice)
         drafted = None
         try:
             if self.preload_worker and not self.preload_worker.is_finished:
@@ -746,14 +763,16 @@ class Adventure(App):
                 if self.state != snapshot:
                     self.write("The conversation ended before the reply arrived.", "#8bb498")
                     return
-            options = {"prompt": VOICE_SELECTION_PROMPT} if self.character_voice else {}
-            if isinstance(self.screen, Conversation) and npc in self.previous_turn:
-                options["previous"] = self.previous_turn[npc]
-            choice = await asyncio.to_thread(self.provider.choose, question[:1000], replies, **options)
+            if choice is None:
+                options = {"prompt": VOICE_SELECTION_PROMPT} if self.character_voice else {}
+                if isinstance(self.screen, Conversation) and npc in self.previous_turn:
+                    options["previous"] = self.previous_turn[npc]
+                choice = await asyncio.to_thread(self.provider.choose, question[:1000], replies, **options)
             if choice not in replies:
                 raise ValueError("Unknown dialogue choice.")
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            choice = "introduce"
+            if choice not in replies:
+                choice = "introduce" if "introduce" in replies else "unsure"
             self.write("Local dialogue unavailable. Using the scripted reply.", "#8bb498")
         else:
             if self.character_voice and choice != "unsure" and self.state == snapshot:
@@ -764,17 +783,24 @@ class Adventure(App):
                     )
                 except (OSError, ValueError, KeyError, TypeError, AttributeError):
                     self.write("Voice rewrite unavailable. Using the scripted reply.", "#8bb498")
-                if line != greeting:
-                    drafted = f"{npc.title()}: {line}"
+                drafted = line
         if self.state != snapshot:
             self.write("The conversation ended before the reply arrived.", "#8bb498")
             return
-        if isinstance(self.screen, Conversation) and choice != "unsure" and choice in replies:
+        self.finish_reply(command, question, replies, choice, drafted)
+
+    def finish_reply(self, command: Command, question: str, replies: dict[str, str],
+                     choice: str, drafted: str | None = None):
+        npc = command.target
+        if isinstance(self.screen, Conversation) and choice != "unsure":
             self.previous_turn[npc] = {"question": question[:1000], "approved_reply": replies[choice]}
+        line = f"{npc.title()}: {drafted or replies[choice]}"
         if choice == "introduce":
-            self.apply_command(command, dialogue=drafted)
+            self.apply_command(command, dialogue=line)
+            if isinstance(self.screen, Conversation):
+                self.screen.refresh_evidence()
         else:
-            self.write(drafted or f"{command.target.title()}: {replies[choice]}")
+            self.write(line)
 
     def apply_command(self, command: Command | None, *, dialogue: str | None = None):
         if command is None:

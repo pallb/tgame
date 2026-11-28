@@ -76,6 +76,29 @@ class AuthoringTest(unittest.TestCase):
         self.assertEqual(result.state.presentations[-1].evidence, "tide_chart")
         self.assertIn("heard the bell too", result.message)
 
+    def test_compiler_preserves_dialogue_topics_and_question_aliases(self):
+        from rpg.dialogue import available_replies, match_question
+
+        character = self.project["characters"][0]
+        character["opening_aliases"] = ["bell"]
+        character["topics"] = {
+            "warning": {
+                "question": "Were you worried?",
+                "aliases": ["What's wrong?"],
+                "reply": "I thought we might be in for trouble.",
+                "requires_flags": ["bell_call"],
+            }
+        }
+        pack = compile_project(self.project).pack
+        npc = character["id"]
+        state = pack.start_state()
+        turn = pack.step(state, Command("talk", npc))
+        before = available_replies(pack, state, npc, turn.message)
+        after = available_replies(pack, turn.state, npc, turn.message)
+        self.assertEqual(match_question(npc, "Bell?", before, pack), "introduce")
+        self.assertIsNone(match_question(npc, "What’s wrong?", before, pack))
+        self.assertEqual(match_question(npc, "What’s wrong?", after, pack), "topic_warning")
+
     def test_timeline_variant_uses_each_card_once_and_has_own_save_identity(self):
         build = compile_project(self.project, variant="timeline")
         self.assertNotEqual(build.pack.id, self.project["id"])
@@ -98,3 +121,8 @@ class AuthoringTest(unittest.TestCase):
         self.assertFalse(build.pack.portraits["oren"].palette)
         self.assertNotIn(".png", json.dumps(build.data))
         self.assertFalse(load_project(self.fixture, no_art=True).pack.scenes)
+        art["oren_portrait"]["source"] = None
+        partial = compile_project(project, root=self.fixture.parent)
+        self.assertIn("lysa", partial.pack.portraits)
+        self.assertNotIn("oren", partial.pack.portraits)
+        self.assertNotIn("oren_portrait", partial.data["assets"])

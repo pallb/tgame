@@ -58,6 +58,65 @@ class ArtGalleryTest(unittest.IsolatedAsyncioTestCase):
             output = load_project(project).pack.portraits["lysa"]
             self.assertEqual(output, convert_image(root / selected["source"], **art_options(selected)))
 
+    async def test_studio_gallery_assigns_a_placeholder_with_the_file_picker(self):
+        from textual.widgets import OptionList, Select, Static, TextArea
+
+        from rpg.studio import Studio
+
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image = root / "portrait.png"
+            shutil.copy2(self.examples / "art" / "lysa.png", image)
+            project = root / "project.json"
+            data = json.loads((self.examples / "lantern_at_low_tide.json").read_bytes())
+            data["art"] = [
+                {"id": "portrait", "portrait": "lysa", "source": None, "alt": "Lysa"},
+                {"id": "quay_scene", "scene": "quay", "source": None, "alt": "The quay"},
+            ]
+            project.write_text(json.dumps(data), encoding="utf-8")
+            app = Studio(project)
+            async with app.run_test(size=(80, 24)) as pilot:
+                async def settle():
+                    await pilot.pause()
+                    await app.workers.wait_for_complete()
+                    await pilot.pause()
+
+                await settle()
+                self.assertTrue(await pilot.click("#gallery"))
+                await settle()
+                self.assertEqual(app.screen.query_one("#art-slot", Select).value, 0)
+                self.assertIn("No image", str(app.screen.query_one("#art-source", Static).content))
+                self.assertTrue(await pilot.click("#assign-art"))
+                await settle()
+                self.assertEqual(app.screen.entries[0][0], image)
+                await pilot.press("enter")
+                await settle()
+                styles = app.screen.query_one("#styles", OptionList)
+                self.assertEqual(styles.option_count, len(ART_STYLES))
+                styles.focus()
+                await pilot.press("end")
+                self.assertTrue(await pilot.click("#use-style"))
+                selector = app.screen.query_one("#art-slot", Select)
+                selector.value = 1
+                await settle()
+                self.assertIn("No image", str(app.screen.query_one("#art-source", Static).content))
+                self.assertTrue(await pilot.click("#assign-art"))
+                await settle()
+                await pilot.press("enter")
+                await settle()
+                self.assertIn("portrait.png", str(app.screen.query_one("#art-source", Static).content))
+                self.assertTrue(await pilot.click("#finish-art"))
+                await settle()
+                slots = json.loads(app.query_one("#editor", TextArea).text)
+                self.assertEqual(slots[0]["source"], "portrait.png")
+                self.assertEqual(slots[0]["style"], "amber")
+                self.assertEqual(slots[1], {**data["art"][1], "source": "portrait.png"})
+                await pilot.press("ctrl+s")
+                await settle()
+                pack = load_project(project).pack
+                self.assertIn("lysa", pack.portraits)
+                self.assertIn("quay", pack.scenes)
+
     def test_half_blocks_emit_indexed_and_rgb_terminal_colors(self):
         from io import StringIO
         from rich.console import Console

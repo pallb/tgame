@@ -20,6 +20,7 @@ from textual.widgets import (
 from textual.widgets.option_list import Option
 
 from . import author_revisions as revisions
+from .art_gallery import StylePreview, build_previews
 from .authoring import compile_project
 
 
@@ -219,6 +220,131 @@ class Form(ModalScreen[list[str] | None]):
             self.app.push_screen(FilePicker("Choose a file", start, suffix), selected)
 
 
+class ArtSlotPicker(ModalScreen[tuple[str, ...] | None]):
+    BINDINGS = [("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, *, empty_gallery=False):
+        super().__init__()
+        self.empty_gallery = empty_gallery
+
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(classes="form"):
+            yield Static("Generate art slots", classes="form-title")
+            if self.empty_gallery:
+                yield Static("There are no assigned images to preview. Add slots in Design → Art.")
+            yield Checkbox("Character portraits", value=True, id="characters")
+            yield Checkbox("Location scenes", value=True, id="locations")
+            with Horizontal(classes="actions"):
+                yield Button("Generate slots", variant="primary", id="generate-slots")
+                yield Button("Cancel", id="cancel-slots")
+
+    @on(Button.Pressed)
+    def choose(self, event):
+        event.stop()
+        if event.button.id == "cancel-slots":
+            self.dismiss(None)
+        else:
+            self.dismiss(tuple(box.id for box in self.query(Checkbox) if box.value))
+
+
+class ProjectArtGallery(ModalScreen[list[dict] | None]):
+    BINDINGS = [("escape", "dismiss(None)", "Cancel")]
+
+    def __init__(self, folder: Path, slots: list[dict]):
+        super().__init__()
+        self.folder = folder
+        self.slots = [dict(slot) for slot in slots]
+        self.preview = StylePreview()
+        self.pending = False
+
+    def compose(self) -> ComposeResult:
+        yield Static("PROJECT ART GALLERY", id="project-art-title")
+        yield Select([
+            (Text(f"{'Portrait' if 'portrait' in slot else 'Scene'} · "
+                  f"{slot.get('portrait') or slot.get('scene')} ({slot['id']})"), index)
+            for index, slot in enumerate(self.slots)
+        ], allow_blank=False, id="art-slot")
+        yield Static("", id="art-source", markup=False)
+        with Horizontal(classes="actions gallery-controls"):
+            yield Button("Browse for image", id="assign-art", variant="primary")
+            yield Button("Done", id="finish-art")
+            yield Button("Cancel", id="cancel-art")
+        yield self.preview
+
+    @on(Select.Changed, "#art-slot")
+    def select_slot(self, event):
+        if event.value == event.select.value and isinstance(event.value, int):
+            self.render_slot(event.value)
+
+    @work(exclusive=True)
+    async def render_slot(self, index: int, replacement: Path | None = None):
+        slot = self.slots[index]
+        source = self.query_one("#art-source", Static)
+        if not slot.get("source") and replacement is None:
+            source.update("No image assigned")
+            self.preview.load({}, None)
+            return
+        entry = dict(slot)
+        picker = self.query_one("#art-slot", Select)
+        buttons = [self.query_one(selector, Button) for selector in ("#assign-art", "#finish-art")]
+        self.pending = picker.disabled = True
+        for button in buttons:
+            button.disabled = True
+        self.preview.load({}, None, hint="Rendering terminal styles…")
+        try:
+            if replacement is not None:
+                path = await asyncio.to_thread(replacement.resolve)
+                if not path.is_relative_to(self.folder):
+                    raise ValueError("Choose an image inside the project folder. You can put images in an art subfolder.")
+                entry["source"] = path.relative_to(self.folder).as_posix()
+                entry.setdefault("alt", slot.get("portrait") or slot.get("scene") or slot["id"])
+            artworks, current = await asyncio.to_thread(build_previews, self.folder, entry)
+            self.slots[index] = entry
+            source.update(f"Image   {entry['source']}")
+            self.preview.load(artworks, current)
+        except ERRORS as error:
+            source.update(f"Image   {slot.get('source') or 'None assigned'}")
+            if replacement is not None and slot.get("source"):
+                try:
+                    artworks, current = await asyncio.to_thread(build_previews, self.folder, slot)
+                    self.preview.load(artworks, current)
+                except ERRORS:
+                    self.preview.load({}, None, hint="Choose a readable replacement image.")
+            else:
+                self.preview.load({}, None, hint="Choose a readable image to preview.")
+            self.notify(str(error), severity="error", title="Art gallery")
+        finally:
+            self.pending = picker.disabled = False
+            for button in buttons:
+                button.disabled = False
+
+    @on(StylePreview.StyleChosen)
+    def choose_style(self, event):
+        index = self.query_one("#art-slot", Select).value
+        self.slots[index]["style"] = event.style
+        self.preview.load(self.preview.artworks, event.style)
+
+    @on(Button.Pressed, ".gallery-controls Button")
+    def gallery_button(self, event):
+        event.stop()
+        if event.button.id == "cancel-art":
+            self.dismiss(None)
+        elif self.pending:
+            return
+        elif event.button.id == "finish-art":
+            self.dismiss(self.slots)
+        else:
+            index = self.query_one("#art-slot", Select).value
+            source = self.slots[index].get("source")
+            start = (self.folder / source).parent if isinstance(source, str) and source else self.folder
+            if not start.is_dir():
+                start = self.folder
+            self.app.push_screen(
+                FilePicker("Choose an image inside the project folder", start),
+                lambda path: self.render_slot(index, path) if path is not None else None,
+            )
+
+
 class Studio(App):
     TITLE = "Mystery Studio"
     BINDINGS = [
@@ -241,7 +367,8 @@ class Studio(App):
     .project-title { color: #f8a3df; }
     .revision-title { color: #ffd28b; }
     .actions { height: auto; layout: grid; grid-size: 2; grid-rows: 2; grid-gutter: 1 1; }
-    #design-actions, #play-actions, #revision-actions { grid-size: 3; }
+    #design-actions { grid-size: 4; }
+    #play-actions, #revision-actions { grid-size: 3; }
     Button { width: 100%; height: 2; border: none; background: #423363; color: #ffffff; }
     Button:hover, Button:focus { background: #66528c; }
     Button.-primary { background: #8c3d75; }
@@ -258,7 +385,7 @@ class Studio(App):
     #checks, #revision-log { height: 1fr; min-height: 3; background: #211a37; border: round #514371; }
     #status { height: 2; padding: 0 2; background: #30204b; color: #fff0bb; }
     .hint { color: #c4b4da; margin-bottom: 1; }
-    Form, FilePicker { align: center middle; background: #0e0b1c 75%; }
+    Form, FilePicker, ArtSlotPicker { align: center middle; background: #0e0b1c 75%; }
     .form { width: 72; max-width: 96%; height: auto; max-height: 90%; padding: 1 2;
             background: #30204b; border: round #e48dc7; }
     .form-title { color: #ffb9db; text-style: bold; margin-bottom: 1; }
@@ -274,6 +401,10 @@ class Studio(App):
                    background: #30204b; border: round #e48dc7; }
     #folder-path { height: 2; color: #ffd28b; overflow: hidden; }
     .folder-actions { grid-size: 4; margin-bottom: 1; }
+    ProjectArtGallery { background: #161429; padding: 1 2; }
+    #project-art-title { height: 1; color: #ffafda; text-style: bold; }
+    #art-source { height: 2; color: #ffd28b; }
+    .gallery-controls { grid-size: 3; }
     #file-entries { height: 1fr; background: #211a37; border: round #65528e; }
     #picker-hint { height: 1; color: #c4b4da; }
     """
@@ -312,6 +443,7 @@ class Studio(App):
                     yield Button("Save revision", id="save", variant="primary")
                     yield Button("Discard edits", id="discard")
                     yield Button("Open art gallery", id="gallery")
+                    yield Button("Add art slots", id="art-slots")
             with TabPane("Playtest", id="playtest"):
                 with Horizontal(id="build-options"):
                     yield Select([("Default puzzle", "")], allow_blank=False, id="variant")
@@ -456,6 +588,8 @@ class Studio(App):
             if action == "discard":
                 self.push_screen(Form("Discard unsaved changes?", [], action="Discard"),
                                  self.discard_edits)
+            elif action == "art-slots":
+                self.push_screen(ArtSlotPicker(), self.generate_art_slots)
             elif action in {"save", "play", "resume", "validate", "walkthrough", "history", "apply"}:
                 self.execute(action, [])
             else:
@@ -489,6 +623,59 @@ class Studio(App):
         else:
             self.exit()
 
+    def generate_art_slots(self, collections):
+        if not collections:
+            return
+        try:
+            self.remember_edit()
+            project = dict(self.data)
+            for section in ("art", *collections):
+                if section in self.edits:
+                    project[section] = json.loads(self.edits[section])
+            art = project.setdefault("art", [])
+            before = revisions.encode(art)
+            project["art"] = json.loads(before)
+            revisions.fill_draft_art_slots(project, collections=collections)
+            after = revisions.encode(project["art"])
+            if before == after:
+                self.query_one("#section", Select).value = "art"
+                self.show_section("art")
+                self.status("Art slots already exist for this selection. Set a source to assign an image.")
+                return
+            self.edits["art"] = after.decode().rstrip()
+            self.query_one("#section", Select).value = "art"
+            self.show_section("art")
+            count = len(project["art"]) - len(art)
+            self.status(f"Added {count} art slots. Press Ctrl+S to save." if count else
+                        "Filled in missing art slot fields. Press Ctrl+S to save.")
+        except ERRORS as error:
+            self.status(str(error), failure=True)
+
+    def open_art_gallery(self):
+        self.remember_edit()
+        art = json.loads(self.edits["art"]) if "art" in self.edits else self.data.get("art", [])
+        if not isinstance(art, list) or any(
+            not isinstance(slot, dict) or not isinstance(slot.get("id"), str) for slot in art
+        ):
+            raise ValueError("The Art section must be an array of slots with string IDs.")
+        if not art:
+            self.push_screen(ArtSlotPicker(empty_gallery=True), self.generate_art_slots)
+            return
+        original_art = revisions.encode(art)
+
+        def apply_gallery_changes(slots):
+            if slots is None:
+                return
+            updated = revisions.encode(slots)
+            if original_art != updated:
+                self.edits["art"] = updated.decode().rstrip()
+                self.query_one("#section", Select).value = "art"
+                self.show_section("art")
+                self.refresh_project_line()
+                self.status("Art changes ready. Press Ctrl+S to save the project.")
+
+        self.push_screen(ProjectArtGallery(self.project.parent, art), apply_gallery_changes)
+
     def open_form(self, action):
         forms = {
             "template": ("Create a playable project", [("New project JSON path", ""), ("Title", "")]),
@@ -496,7 +683,6 @@ class Studio(App):
                                                 ("New prompt file", "draft-prompt.txt")]),
             "import": ("Import and validate a draft", [("Draft JSON path", ""), ("New project JSON path", "")]),
             "export": ("Export the selected variant", [("New runtime JSON path", "")]),
-            "gallery": ("Compare terminal art styles", [("Art asset ID", "")]),
             "prepare": ("Prepare a scoped revision", [("JSON pointers, separated by spaces", "/characters"),
                                                      ("Requested change", ""), ("New prompt file", "revision-prompt.txt")]),
             "suggest": ("Generate a draft or proposal", [("Exact prompt file to send", ""),
@@ -507,7 +693,10 @@ class Studio(App):
         }
         if action in {"open", "template", "import"}:
             self.require_saved()
-        if action in {"export", "gallery", "prepare", "review", "restore"}:
+        if action == "gallery":
+            self.open_art_gallery()
+            return
+        if action in {"export", "prepare", "review", "restore"}:
             self.require_current()
         folder = self.project.parent if self.project is not None else ROOT
         if action == "open":
@@ -521,12 +710,6 @@ class Studio(App):
         label = "Continue"
         if action == "suggest":
             label = "Review prompt"
-        elif action == "gallery":
-            assets = [asset["id"] for asset in self.data.get("art", [])]
-            if not assets:
-                raise ValueError("Add an art entry in Design before opening the gallery.")
-            fields = [("Art asset ID", assets[0])]
-            note = "Available assets: " + ", ".join(assets)
         elif action == "restore":
             note = "Restore validates this snapshot and saves the displaced project in history."
             label = "Restore"
@@ -591,11 +774,6 @@ class Studio(App):
                 await self.save_edits()
             elif action in {"play", "resume", "validate", "walkthrough", "export"}:
                 await self.run_playtest(action, values)
-            elif action == "gallery":
-                self.require_current()
-                self.launch(["--author", "preview", str(self.project), values[0], "--record-revision"])
-                self.open_project(self.project, section=self.section)
-                self.status("Returned from the art gallery.")
             else:
                 await self.run_revision(action, values)
         except ERRORS as error:
@@ -619,8 +797,10 @@ class Studio(App):
                 raise ValueError("Enter a title and a distinct project filename with ASCII letters or digits.")
             data.update(id=project_id, title=title)
             data.pop("art", None)
+            revisions.fill_draft_art_slots(data)
         else:
-            data = json.loads(Path(values[0]).read_bytes())
+            revisions.import_draft(Path(values[0]), path)
+            return
         revisions.validate_project(data, path.parent)
         revisions.write_new(path, revisions.encode(data))
 
@@ -633,7 +813,7 @@ class Studio(App):
 
             prompt, provider, model, _ = values
             result = suggest(provider, model, prompt)
-            content = revisions.encode(result)
+            content = revisions.encode(revisions.fill_draft_art_slots(result))
         else:
             source, scopes = (Path(values[0]), []) if action == "draft" else (self.project, values[0].split())
             if not values[1].strip():

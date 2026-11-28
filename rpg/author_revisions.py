@@ -182,19 +182,90 @@ def restore_revision(project: Path, original: bytes, prefix: str) -> str:
     return snapshot.stem
 
 
+def fill_draft_art_slots(draft, *, collections=("characters", "locations")):
+    """Add empty slots for targets a draft has yet to cover."""
+    if not isinstance(draft, dict) or draft.get("author_schema") != 1:
+        return draft
+    art = draft.setdefault("art", [])
+    if not isinstance(art, list) or any(not isinstance(entry, dict) for entry in art):
+        raise ValueError("Draft art must be an array of art entries.")
+    ids = {entry.get("id") for entry in art}
+    for collection, assignment, label in (
+        ("characters", "portrait", "Portrait of"),
+        ("locations", "scene", "Scene at"),
+    ):
+        if collection not in collections:
+            continue
+        covered = {entry.get(assignment): entry for entry in art}
+        for target in draft.get(collection, []):
+            target_id = target["id"]
+            alt = f"{label} {target.get('name', target_id)}"
+            if target_id in covered:
+                covered[target_id].setdefault("source", None)
+                covered[target_id].setdefault("alt", alt)
+                continue
+            base = f"{target_id}_{assignment}"
+            asset_id = base
+            suffix = 2
+            while asset_id in ids:
+                asset_id = f"{base}_{suffix}"
+                suffix += 1
+            slot = {"id": asset_id, assignment: target_id, "source": None, "alt": alt}
+            art.append(slot)
+            ids.add(asset_id)
+            covered[target_id] = slot
+    return draft
+
+
+def import_draft(source: Path, output: Path):
+    draft = fill_draft_art_slots(json.loads(source.read_bytes()))
+    validate_project(draft, output.parent)
+    write_new(output, encode(draft))
+
+
 def prepare_prompt(source: Path, draft: bool, scopes: list[str], request: str) -> str:
     if draft:
         return (
-            "Create an author project as a JSON object with author_schema 1, id, version, title, brief, "
-            "start, goal, flags, mandatory_clues, locations, characters, clues, actions, gates, puzzles and playtests. "
-            "Make a small mystery using the brief below. Locations are objects with id, name, description and exits. "
-            "Characters have id, location, name, opening_reply and reveals. Clues have id, kind and text. "
-            "Actions have location, verb, target, message, requires and sets as applicable. "
-            "Gates have from, to and requires. Write ordinary talk as character opening replies, "
-            "movement as exits and solve commands through the symbol_sequence puzzle, if used. "
-            "A symbol puzzle has template, location, symbols, sequence, solved_flag and success_reply. "
-            "Playtests map route names to arrays of verb and target objects. Use real actions to reach the goal flag. "
-            "Use lowercase stable IDs and leave out image references unless available to the author. Return just the JSON.\n\n"
+            "Create a small mystery as one author project JSON object. Use this field layout:\n"
+            "- author_schema and version: both 1. id: stable lowercase ID. title: display name.\n"
+            "- brief: object with premise, tone, audience, difficulty and private canon.\n"
+            '- start: starting location ID. goal: winning flag ID. flags: array of strings such as ["mystery_solved"], '
+            "including goal. Clue IDs and puzzle solved flags are registered separately. "
+            "mandatory_clues: array of required clue IDs.\n"
+            "- locations: array of {id, name, description, exits}; exits is an array of location IDs.\n"
+            "- characters: array of {id, location, name, opening_reply, reveals}; reveals lists clue IDs.\n"
+            "  Give each character an opening_question for their opening reply and two or three follow-ups "
+            "in a topics object keyed by topic ID. "
+            "Each topic has a label, question and reply grounded in what the character knows. "
+            "Optional opening_aliases and topic aliases list short alternate questions.\n"
+            "- clues: array of {id, kind, text}; title is optional.\n"
+            "- actions: array of {location, verb, target, message}. Action requires and sets are arrays of "
+            "declared flag or clue IDs. For scripted questions use talk reveals or an inspect rule. "
+            "Studio reserves ask for its dialogue interface.\n"
+            '- gates: array of {from, to, requires}. Each requires is a single flag or clue ID string, '
+            'such as {"from":"hall","to":"attic","requires":"door_open"}. The exit must exist in from.exits.\n'
+            "- items: array of {id, name, source} if used.\n"
+            "- puzzles: array of symbol_sequence puzzles with template, location, symbols, sequence, solved_flag "
+            'and success_reply. Use 2 to 6 distinct lowercase ASCII words (letters only, up to 12 characters) '
+            'in symbols. The sequence must have the same length and use only those words. For example, '
+            '"symbols":["cheese","star","moon"],"sequence":["cheese","star","moon"]. '
+            'The solved_flag must be unique across puzzles and absent from flags and clues. '
+            'Use [] when there is no puzzle.\n'
+            "- puzzle_variants: object of named variants if used, each with puzzles and optional playtests, "
+            "location_descriptions and character_replies overrides keyed by ID.\n"
+            "- playtests: object mapping route names to arrays of {verb, target}. Each route must reach goal "
+            "with the mandatory clues. Each step must be available in its current location with its "
+            "prerequisites met. A solve target is the sequence joined by spaces.\n"
+            "- locks: array of protected JSON pointers, or [].\n"
+            "- art: array with exactly one portrait per character and one scene per location. Use "
+            '{"id":"mina_portrait","portrait":"mina","source":null,"alt":"Portrait of Mina"} and '
+            '{"id":"square_scene","scene":"square","source":null,"alt":"Scene at the square"} as examples. '
+            "Use the draft's own IDs. Leave every source null for the author to fill in.\n"
+            "Keep the first draft compact. Use state flags for gates, puzzle progress, and the ending. "
+            "Avoid adding separate bookkeeping flags for actions that already reveal clues. "
+            "Each independent flag or clue multiplies the possible states, and validation has a 25,000-state limit. "
+            "Use lowercase stable IDs. Author ordinary talk in character opening replies, movement in exits, "
+            "and solve commands in puzzles. Return only JSON.\n\n"
             f"Request\n{request}\n\nAuthor brief\n{source.read_text(encoding='utf-8')}\n"
         )
     if not scopes:
@@ -254,13 +325,11 @@ def run(args):
             raise FileExistsError(f"Output already exists: {args.output}")
         result = suggest(args.provider, args.model, args.prompt_file.read_text(encoding="utf-8"),
                          context=args.context)
-        write_new(args.output, encode(result))
+        write_new(args.output, encode(fill_draft_art_slots(result)))
         print(f"Saved a proposal to {args.output} for author review.")
         return
     if args.action == "import-draft":
-        draft = json.loads(args.draft_file.read_bytes())
-        validate_project(draft, args.output.parent)
-        write_new(args.output, encode(draft))
+        import_draft(args.draft_file, args.output)
         print(f"Imported a validated author project to {args.output}.")
         return
     project = args.project.resolve()

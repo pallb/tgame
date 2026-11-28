@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from rpg.author_provider import suggest
-from rpg.author_revisions import digest, encode, prepare_prompt, revise
+from rpg.author_revisions import digest, encode, fill_draft_art_slots, prepare_prompt, revise
 
 
 class AuthorRevisionTest(unittest.TestCase):
@@ -51,6 +51,11 @@ class AuthorRevisionTest(unittest.TestCase):
 
             author("import-draft", draft, "--output", project)
             original = project.read_bytes()
+            slots = json.loads(original)["art"]
+            for field, collection in (("portrait", "characters"), ("scene", "locations")):
+                self.assertCountEqual([slot[field] for slot in slots if field in slot],
+                                      [entry["id"] for entry in self.project[collection]])
+            self.assertTrue(all(slot["source"] is None for slot in slots))
             edits = [
                 {"path": "/actions/1/message", "before": self.project["actions"][1]["message"],
                  "after": "Oren studies the chart. 'Now I know why you came.' He unlocks the storehouse."},
@@ -84,6 +89,7 @@ class AuthorRevisionTest(unittest.TestCase):
             self.assertEqual(json.loads(project.read_bytes())["clues"][2]["text"], self.project["clues"][2]["text"])
             runtime = directory / "timeline.json"
             author("bake", project, "--output", runtime)
+            self.assertFalse(json.loads(runtime.read_bytes()).get("assets"))
             self.assertIn("solve surge blackout bell", author("walkthrough", project))
             self.assertEqual(json.loads(runtime.read_bytes())["version"], 3)
             self.assertIn(digest(first), author("history", project))
@@ -99,6 +105,24 @@ class AuthorRevisionTest(unittest.TestCase):
             self.assertIn("base_sha256", prompt)
             self.assertIn("Oren", prompt)
             self.assertNotIn(self.project["brief"]["canon"], prompt)
+
+    def test_draft_prompt_describes_art_and_backfill_preserves_assigned_images(self):
+        with TemporaryDirectory() as temporary:
+            brief = Path(temporary) / "brief.txt"
+            brief.write_text("A lamp goes missing.", encoding="utf-8")
+            prompt = prepare_prompt(brief, True, [], "Write a short mystery.")
+        self.assertIn('"portrait":"mina","source":null', prompt)
+        self.assertIn('"scene":"square","source":null', prompt)
+        assigned = {"id": "oren_portrait", "portrait": "lysa", "source": "art/lysa.png", "alt": "Lysa"}
+        self.project["art"] = [assigned.copy(), {"id": "quay_placeholder", "scene": "quay"}]
+        result = fill_draft_art_slots(self.project)
+        self.assertEqual(result["art"][0], assigned)
+        self.assertIsNone(result["art"][1]["source"])
+        self.assertTrue(result["art"][1]["alt"].startswith("Scene at "))
+        self.assertEqual(next(slot["id"] for slot in result["art"] if slot.get("portrait") == "oren"),
+                         "oren_portrait_2")
+        slots = result["art"].copy()
+        self.assertEqual(fill_draft_art_slots(result)["art"], slots)
 
 
 class AuthorProviderTest(unittest.TestCase):
