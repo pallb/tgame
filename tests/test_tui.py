@@ -310,7 +310,7 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
     async def test_keyboard_puzzle_route_and_evidence(self):
         from textual.widgets import Input, RichLog, Static
 
-        from rpg.tui import EvidenceBoard, Lockbox, TravelMap
+        from rpg.tui import EvidenceBoard, GameComplete, Lockbox, TravelMap
 
         game = self.new_game(show_startup=False)
 
@@ -336,6 +336,8 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             await submit("talk mara")
             await pilot.press("up")
             self.assertEqual(game.query_one(Input).value, "talk mara")
+            await submit("report mara")
+            self.assertNotIsInstance(game.screen, GameComplete)
 
             await submit("try lockbox")
             self.assertIsInstance(game.screen, Lockbox)
@@ -365,6 +367,14 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             await submit("report mara")
             self.assertIn(game.pack.goal, game.state.flags)
             self.assertEqual(game.save.load_or_start(game.pack), game.state)
+            self.assertIsInstance(game.screen, GameComplete)
+            self.assertEqual(str(game.screen.query_one("#completion-title", Static).content), "GAME COMPLETE")
+            self.assertIn("Mara reads the ledger", str(game.screen.query_one("#completion-message", Static).content))
+            await pilot.click("#close-completion")
+            self.assertNotIsInstance(game.screen, GameComplete)
+            self.assertIn("Game complete", str(game.query_one("#status", Static).content))
+            await pilot.press("f3")
+            self.assertIsInstance(game.screen, EvidenceBoard)
 
     @unittest.skipUnless(find_spec("PIL"), "Pillow is optional for text-only authoring")
     async def test_authored_art_and_timeline_render_in_the_game(self):

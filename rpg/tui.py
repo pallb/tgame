@@ -11,7 +11,7 @@ from textual.screen import ModalScreen
 from textual.suggester import SuggestFromList
 from textual.widgets import Button, Footer, Input, OptionList, RichLog, Static
 
-from .__main__ import COMMAND_HELP
+from .__main__ import COMMAND_HELP, COMPLETION_TITLE
 from .dialogue import (
     VOICE_SELECTION_PROMPT, DialogueProvider, available_replies, conversation_topics, match_question, rewrite_choice,
 )
@@ -54,6 +54,22 @@ class AdventurePanel(ModalScreen):
     BINDINGS = [("escape", "close", "Back")]
 
     def action_close(self):
+        self.dismiss()
+
+
+class GameComplete(AdventurePanel):
+    def __init__(self, message: str):
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(classes="panel completion"):
+            yield Static(COMPLETION_TITLE, id="completion-title")
+            with VerticalScroll(id="completion-ending"):
+                yield Static(Text(self.message), id="completion-message")
+            yield Button("Back to story", id="close-completion", variant="success")
+
+    def on_button_pressed(self, event: Button.Pressed):
         self.dismiss()
 
 
@@ -468,6 +484,12 @@ class Adventure(App):
         border: round #8aa986; background: #19231b; padding: 0 1; }
     .panel_title { height: auto; padding: 1 1; color: #e4bd73; text-style: bold; }
     .panel OptionList { height: auto; max-height: 10; }
+    .completion { width: 64; padding: 1 2; border: heavy #e4bd73; }
+    #completion-title { height: auto; padding: 1 0; text-align: center;
+        background: #e4bd73; color: #19231b; text-style: bold; }
+    #completion-ending { height: auto; max-height: 8; margin: 1 0; }
+    #completion-message { height: auto; }
+    #close-completion { width: 100%; }
     #spatial-map { height: auto; padding: 0 1; }
     #slots { padding: 1 1; background: #353022; }
     #lock-feedback { height: auto; }
@@ -561,13 +583,14 @@ class Adventure(App):
 
     def update_status(self):
         location = self.pack.locations[self.state.location]["name"]
-        progress = "Mystery solved" if self.pack.goal in self.state.flags else "Autosave on"
+        completed = self.pack.goal in self.state.flags
+        progress = "Game complete" if completed else "Autosave on"
         main = self.screen_stack[0]
         main.query_one("#status", Static).update(Text(f"{location}  /  Turn {self.state.turn}  /  {progress}"))
         actions = main.query_one("#local-actions", OptionList)
         selected = actions.highlighted
         self.local_actions = [Command("look", "")]
-        if self.pack.goal not in self.state.flags:
+        if not completed:
             if self.state.location in self.pack.puzzle_symbols:
                 self.local_actions.append(Command("puzzle", ""))
             self.local_actions.extend(
@@ -719,7 +742,7 @@ class Adventure(App):
             return
         npc, question = parts[0].lower(), parts[1]
         if self.pack.goal in self.state.flags:
-            self.write("The mystery is solved. You can still review the evidence.")
+            self.write("Game complete. You can still review the evidence.")
             return
         command = Command("talk", npc)
         preview = self.pack.step(self.state, command)
@@ -806,7 +829,7 @@ class Adventure(App):
         if command is None:
             return
         if self.pack.goal in self.state.flags:
-            self.write("The mystery is solved. You can still review the evidence.")
+            self.write("Game complete. You can still review the evidence.")
             return
         self.write(f"> {command.verb} {command.target}".rstrip(), "#8bb498")
         result = self.pack.step(self.state, command)
@@ -832,3 +855,5 @@ class Adventure(App):
             self.screen_stack[0].query_one("#story", RichLog).write(art_render(portrait, 24))
         self.write(result.message, "" if result.accepted else "#f2a78e")
         self.update_status()
+        if self.pack.goal in self.state.flags:
+            self.call_later(self.push_screen, GameComplete(result.message))

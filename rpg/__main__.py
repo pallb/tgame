@@ -12,17 +12,19 @@ COMMAND_HELP = (
     "present <person> <clue>, "
     "solve <symbols>, open <object>, report <person>, journal, inventory, quit"
 )
+COMPLETION_TITLE = "GAME COMPLETE"
 
 
 def play(pack: Pack, save: Save) -> None:
     state = save.load_or_start(pack)
     print(pack.title)
     print("Actions autosave. Type help for commands or look to inspect your surroundings.")
+    completion_border = "=" * (len(COMPLETION_TITLE) + 8)
     while True:
         location = pack.locations[state.location]
         print(f"\n{location['name']} | Turn {state.turn}")
         if pack.goal in state.flags:
-            print("Mystery solved.")
+            print(f"\n{completion_border}\n    {COMPLETION_TITLE}\n{completion_border}")
             return
         try:
             verb, _, target = input("> ").strip().lower().partition(" ")
