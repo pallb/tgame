@@ -208,6 +208,14 @@ class Pack:
     def start_state(self) -> State:
         return State(self.start)
 
+    def map_connections(self, visited: frozenset[str] | None = None) -> dict[str, tuple[str, ...]]:
+        """List every location and its exits, optionally filtering to revealed routes."""
+        return {
+            source: tuple(destination for destination in location["exits"]
+                          if visited is None or source in visited or destination in visited)
+            for source, location in self.locations.items()
+        }
+
     def journal(self, state: State) -> list[str]:
         return [f"{entry.kind}: {entry.text}" for entry in self.evidence(state)]
 

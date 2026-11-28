@@ -3,10 +3,14 @@ import sqlite3
 import sys
 from dataclasses import replace
 
+from rich.cells import cell_len, split_text
+from rich.style import Style
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, ScrollableContainer, Vertical, VerticalScroll
+from textual.geometry import Region
 from textual.screen import ModalScreen
 from textual.suggester import SuggestFromList
 from textual.widgets import Button, Footer, Input, OptionList, RichLog, Static
@@ -16,6 +20,7 @@ from .dialogue import (
     VOICE_SELECTION_PROMPT, DialogueProvider, available_replies, conversation_topics, match_question, rewrite_choice,
 )
 from .engine import Character, Command, Evidence, Pack, State
+from .map_layout import generated_map
 from .saves import Save
 from .splash import Startup
 from .terminal_art import TerminalArt
@@ -74,26 +79,33 @@ class GameComplete(AdventurePanel):
 
 
 class TravelMap(AdventurePanel):
+    AUTO_FOCUS = "#map-scroll"
+    BINDINGS = [
+        Binding("tab", "select_destination(1)", "Next destination", show=False, priority=True),
+        Binding("shift+tab", "select_destination(-1)", "Previous destination", show=False, priority=True),
+        Binding("enter", "travel", "Travel", show=False),
+    ]
+
     def __init__(self, pack: Pack, state: State, visited: frozenset[str]):
         super().__init__()
         self.pack = pack
         self.state = state
-        self.exits = pack.locations[state.location]["exits"]
+        self.exits = tuple(key for key in pack.locations[state.location]["exits"] if key != state.location)
         self.visited = visited
+        self.selected = self.exits[0] if self.exits else None
 
-    def render_routes(self) -> Text | None:
-        if any("map" not in location for location in self.pack.locations.values()):
-            return None
+    def location_marker(self, key: str) -> str:
+        return "@" if key == self.state.location else "●" if key in self.visited else "?"
+
+    def render_spatial_map(self, connections: dict[str, tuple[str, ...]]) -> tuple[Text, dict[str, Region]]:
         points = {key: (x * 13 + 2, y * 2) for key, location in self.pack.locations.items()
                   for x, y in (location["map"],)}
         width = max(x for x, _ in points.values()) + 10
         height = max(y for _, y in points.values()) + 1
         grid = [[" "] * width for _ in range(height)]
-        for start, location in self.pack.locations.items():
+        for start, destinations in connections.items():
             x, y = points[start]
-            for end in location["exits"]:
-                if start not in self.visited and end not in self.visited:
-                    continue
+            for end in destinations:
                 xn, yn = points[end]
                 lo, hi = sorted((x, xn) if y == yn else (y, yn))
                 gate = self.pack.gates.get((start, end)) or self.pack.gates.get((end, start))
@@ -106,35 +118,81 @@ class TravelMap(AdventurePanel):
                 elif x == xn:
                     for i in range(lo + 1, hi):
                         grid[i][x] = "×" if locked else "│"
+        regions = {}
         for key, (x, y) in points.items():
-            marker = "@" if key == self.state.location else "●" if key in self.visited else "?"
-            label = f"{marker} {self.pack.locations[key].get('map_label', key)[:7]}"
-            grid[y][x:x + len(label)] = label
-        scene = Text("\n".join("".join(row).rstrip() for row in grid))
-        scene.highlight_words(["@"], style="bold #e4bd73")
-        scene.highlight_words(["×"], style="bold #f2a78e")
-        return scene
+            name = self.pack.locations[key].get("map_label", key)
+            label = f"{self.location_marker(key)} {split_text(name, 7)[0]}".rstrip()
+            width = cell_len(label)
+            grid[y][x:x + width] = [label] + [""] * (width - 1)
+            regions[key] = Region(x, y, width, 1)
+        return Text("\n".join("".join(row).rstrip() for row in grid), no_wrap=True), regions
+
+    def styled_diagram(self) -> Text:
+        layout = self.layout_text.copy()
+        rows = layout.plain.split("\n")
+        starts = [0]
+        for row in rows:
+            starts.append(starts[-1] + len(row) + 1)
+        for key, region in self.nodes.items():
+            prefix, rest = split_text(rows[region.y], region.x)
+            label, _ = split_text(rest, region.width)
+            start = starts[region.y] + len(prefix)
+            style = Style.from_meta({"map_location": key})
+            if key in self.exits:
+                gate = self.pack.gates.get((self.state.location, key))
+                locked = gate is not None and gate not in self.state.flags
+                style += Style(color="#f2a78e" if locked else "#b4e4a7", underline=True,
+                               reverse=key == self.selected)
+            layout.stylize(style, start, start + len(label))
+        return layout
 
     def compose(self) -> ComposeResult:
-        with Vertical(classes="panel"):
-            yield Static("Map  /  Arrows select · Enter travels", classes="panel_title")
+        with Vertical(classes="panel map-panel"):
+            yield Static("Map  /  Click a destination · Tab selects · Enter travels · Arrows pan", classes="panel_title")
             yield Static(Text("  @ " + self.pack.locations[self.state.location]["name"]))
-            layout = self.render_routes()
-            if layout:
-                yield Static(layout, id="spatial-map")
-                yield Static("@ here   ● visited   ? unvisited   × locked")
-            options = []
-            for index, destination in enumerate(self.exits):
-                connector = "└─" if index == len(self.exits) - 1 else "├─"
-                flag = self.pack.gates.get((self.state.location, destination))
-                locked = flag is not None and flag not in self.state.flags
-                name = self.pack.locations[destination]["name"]
-                options.append(Text(f"  {connector} {name}" + ("  [locked]" if locked else "")))
-            yield OptionList(*options)
+            if all("map" in location for location in self.pack.locations.values()):
+                self.layout_text, self.nodes = self.render_spatial_map(self.pack.map_connections(self.visited))
+            else:
+                self.layout_text, self.nodes = generated_map(self.pack, self.state, self.visited)
+            self.layout_text.highlight_words(["@"], style="bold #e4bd73")
+            self.layout_text.highlight_words(["×"], style="bold #f2a78e")
+            with ScrollableContainer(id="map-scroll"):
+                diagram = Static(self.styled_diagram(), id="spatial-map")
+                diagram.styles.width = max(cell_len(line) for line in self.layout_text.plain.splitlines())
+                yield diagram
+            yield Static("@ here   ● visited   ? unvisited   × locked")
+            yield Static("", id="map-feedback")
             yield Footer()
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected):
-        self.dismiss(Command("move", self.exits[event.option_index]))
+    def on_mount(self):
+        viewport = self.query_one("#map-scroll", ScrollableContainer)
+        self.call_after_refresh(viewport.scroll_to_region, self.nodes[self.state.location], animate=False)
+
+    def action_select_destination(self, direction: int):
+        if self.selected is not None:
+            index = (self.exits.index(self.selected) + direction) % len(self.exits)
+            self.selected = self.exits[index]
+            self.query_one("#spatial-map", Static).update(self.styled_diagram())
+            self.query_one("#map-feedback", Static).update("")
+            viewport = self.query_one("#map-scroll", ScrollableContainer)
+            viewport.scroll_to_region(self.nodes[self.selected], animate=False)
+
+    def action_travel(self):
+        if self.selected is not None:
+            self.travel_to(self.selected)
+
+    def on_click(self, event: events.Click):
+        destination = event.style.meta.get("map_location")
+        if event.button == 1 and destination is not None and destination != self.state.location:
+            self.travel_to(destination)
+
+    def travel_to(self, destination: str):
+        command = Command("move", destination)
+        turn = self.pack.step(self.state, command)
+        if turn.accepted:
+            self.dismiss(command)
+        else:
+            self.query_one("#map-feedback", Static).update(turn.message)
 
 
 class Lockbox(AdventurePanel):
@@ -490,7 +548,11 @@ class Adventure(App):
     #completion-ending { height: auto; max-height: 8; margin: 1 0; }
     #completion-message { height: auto; }
     #close-completion { width: 100%; }
-    #spatial-map { height: auto; padding: 0 1; }
+    .map-panel { width: 110; height: 94%; max-height: 94%; }
+    .map-panel .panel_title { padding: 0 1; }
+    #spatial-map { height: auto; }
+    #map-scroll { height: 1fr; }
+    #map-feedback { height: auto; color: #f2a78e; }
     #slots { padding: 1 1; background: #353022; }
     #lock-feedback { height: auto; }
     #lock-controls { height: auto; }

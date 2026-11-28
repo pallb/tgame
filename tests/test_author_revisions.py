@@ -51,6 +51,7 @@ class AuthorRevisionTest(unittest.TestCase):
 
             author("import-draft", draft, "--output", project)
             original = project.read_bytes()
+            starting_version = json.loads(original)["version"]
             slots = json.loads(original)["art"]
             for field, collection in (("portrait", "characters"), ("scene", "locations")):
                 self.assertCountEqual([slot[field] for slot in slots if field in slot],
@@ -71,7 +72,7 @@ class AuthorRevisionTest(unittest.TestCase):
             revised = json.loads(first)
             self.assertEqual(revised["actions"][1]["message"], edits[0]["after"])
             self.assertEqual(revised["characters"][1]["voice"], edits[1]["before"])
-            self.assertEqual(revised["version"], 2)
+            self.assertEqual(revised["version"], starting_version + 1)
 
             timeline = revised["puzzle_variants"]["timeline"]
             swapped = [
@@ -91,7 +92,7 @@ class AuthorRevisionTest(unittest.TestCase):
             author("bake", project, "--output", runtime)
             self.assertFalse(json.loads(runtime.read_bytes()).get("assets"))
             self.assertIn("solve surge blackout bell", author("walkthrough", project))
-            self.assertEqual(json.loads(runtime.read_bytes())["version"], 3)
+            self.assertEqual(json.loads(runtime.read_bytes())["version"], starting_version + 2)
             self.assertIn(digest(first), author("history", project))
             author("rollback", project, "--to", digest(first)[:12])
             self.assertEqual(project.read_bytes(), first)

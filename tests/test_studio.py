@@ -88,7 +88,7 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(Pack.load(root / "new pack.json").title, data["title"])
 
     async def test_create_edit_preview_review_and_restore(self):
-        from textual.widgets import Input, Select, Static, TabbedContent, TextArea
+        from textual.widgets import Button, Input, Select, Static, TabbedContent, TextArea
 
         from rpg.studio import Studio
 
@@ -148,7 +148,7 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("f5")
                 await app.workers.wait_for_complete()
                 self.assertEqual(tabs.active, "design")
-                self.assertEqual(launched[-1][0].version, 2)
+                self.assertEqual(launched[-1][0].version, json.loads(original)["version"] + 1)
 
                 await click(tabs.get_tab("playtest"))
                 self.assertGreaterEqual(app.query_one("#checks").region.height, 4)
@@ -186,6 +186,9 @@ class StudioTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(app.screen.query_one(TextArea).text, "Review this prompt.")
                     suggest.assert_not_called()
                     prompt.write_text("Changed after review.", encoding="utf-8")
-                    await click("#confirm")
+                    confirm = app.screen.query_one("#confirm", Button)
+                    confirm.scroll_visible(animate=False)
+                    await pilot.pause()
+                    await click(confirm)
                     suggest.assert_called_once_with("ollama", "test-model", "Review this prompt.")
                     self.assertEqual(json.loads(result.read_bytes()), {"test": True})

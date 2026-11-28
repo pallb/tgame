@@ -4,6 +4,7 @@ import unittest
 from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from rpg.authoring import art_options, load_project
@@ -15,6 +16,7 @@ class ArtGalleryTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.examples = Path(__file__).resolve().parents[1] / "authoring_examples"
 
+    @patch("rpg.tui.sys", SimpleNamespace(__stdout__=SimpleNamespace(encoding="utf-8")))
     async def test_all_styles_preview_and_keyboard_choice(self):
         from textual.widgets import Static
 
@@ -26,11 +28,12 @@ class ArtGalleryTest(unittest.IsolatedAsyncioTestCase):
         gallery = ArtGallery("lysa_portrait", artworks, "classic")
         async with gallery.run_test(size=(65, 22)) as pilot:
             picture = gallery.query_one("#preview-picture", Static)
-            first = picture.content.plain
+            first = picture.content
             self.assertGreater(gallery.query_one("#preview-scroll").max_scroll_x, 0)
             await pilot.press("end")
+            await pilot.pause()
             self.assertEqual(gallery.selected, "amber")
-            self.assertNotEqual(picture.content.plain, first)
+            self.assertNotEqual(picture.content, first)
             await pilot.click("#toggle-ascii")
             self.assertEqual(picture.content.plain.splitlines()[0], artworks["amber"].ascii_rows[0])
             await pilot.press("ctrl+s")
@@ -141,7 +144,8 @@ class ArtGalleryTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(space=art.color_space):
                 stream = StringIO()
                 console = Console(file=stream, force_terminal=True, no_color=False, color_system="truecolor", width=80)
-                console.print(art_render(art, 24))
+                with patch("rpg.tui.sys", SimpleNamespace(__stdout__=SimpleNamespace(encoding="utf-8"))):
+                    console.print(art_render(art, 24))
                 self.assertIn(prefix, stream.getvalue())
                 self.assertIn(background, stream.getvalue())
                 self.assertIn("▀", stream.getvalue())

@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
@@ -9,13 +10,13 @@ from rpg.saves import Save
 
 @unittest.skipUnless(find_spec("textual"), "Textual dependencies are optional")
 class AdventureTest(unittest.IsolatedAsyncioTestCase):
-    def new_game(self, **options):
+    def new_game(self, pack=None, **options):
         from rpg.tui import Adventure
 
         path = Path(__file__).resolve().parents[1] / "packs" / "ashenfell.json"
         save = Save(Path(":memory:"))
         self.addCleanup(save.close)
-        return Adventure(Pack.load(path), save, **options)
+        return Adventure(pack or Pack.load(path), save, **options)
 
     async def test_startup_animates_and_holds_for_five_seconds(self):
         from textual.widgets import Static
@@ -307,6 +308,61 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             finally:
                 release.set()
 
+    async def test_map_generates_a_graph_without_coordinates(self):
+        from textual.containers import ScrollableContainer
+        from textual.widgets import Static
+
+        from rpg.tui import TravelMap
+
+        path = Path(__file__).resolve().parents[1] / "packs" / "ashenfell.json"
+        pack = Pack.load(path)
+        pack = replace(pack, locations={
+            key: {field: value for field, value in location.items() if field not in {"map", "map_label"}}
+            for key, location in pack.locations.items()
+        })
+        game = self.new_game(pack, show_startup=False)
+        async with game.run_test(size=(40, 18)) as pilot:
+            await pilot.press("f2")
+            graph = game.screen.query_one("#spatial-map", Static).content.plain
+            self.assertIn("[@ " + pack.locations["inn"]["name"] + "]", graph.splitlines()[0])
+            self.assertTrue(any("? River Landing" in row and "? Village Forge" in row
+                                for row in graph.splitlines()))
+            self.assertIn("? " + pack.locations["cellar"]["name"], graph.splitlines()[-1])
+            self.assertIn("─", graph)
+            self.assertIn("│", graph)
+            self.assertNotIn("×", graph)
+
+            viewport = game.screen.query_one("#map-scroll", ScrollableContainer)
+            self.assertIs(game.screen.focused, viewport)
+            await pilot.press("right", "down")
+            self.assertGreater(viewport.scroll_target_x, 0)
+            self.assertGreater(viewport.scroll_target_y, 0)
+
+            async def click_location(key):
+                screen = game.screen
+                self.assertIsInstance(screen, TravelMap)
+                region = screen.nodes[key]
+                scroll = screen.query_one("#map-scroll", ScrollableContainer)
+                scroll.scroll_to_region(region, animate=False, immediate=True)
+                await pilot.pause()
+                await pilot.click("#spatial-map", offset=(region.x + 1, region.y))
+
+            await click_location("cellar")
+            self.assertEqual(game.state.location, "inn")
+            self.assertIn("can't reach", str(game.screen.query_one("#map-feedback", Static).content))
+            await click_location("river")
+            self.assertEqual(game.state.location, "river")
+            await pilot.press("f2")
+            graph = game.screen.query_one("#spatial-map", Static).content.plain
+            self.assertIn("● " + pack.locations["inn"]["name"], graph)
+            self.assertIn("@ " + pack.locations["river"]["name"], graph)
+            self.assertIn("×", graph)
+            await click_location("cellar")
+            self.assertEqual(game.state.location, "river")
+            self.assertIn("locked", str(game.screen.query_one("#map-feedback", Static).content))
+            await pilot.press("tab", "shift+tab", "enter")
+            self.assertEqual(game.state.location, "inn")
+
     async def test_keyboard_puzzle_route_and_evidence(self):
         from textual.widgets import Input, RichLog, Static
 
@@ -325,7 +381,9 @@ class AdventureTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(game.query_one(Input).value, "move river")
             await pilot.click("#views", offset=(3, 1))
             self.assertIsInstance(game.screen, TravelMap)
-            await pilot.press("enter")
+            await pilot.pause()
+            landing = game.screen.nodes["river"]
+            await pilot.click("#spatial-map", offset=(landing.x + 2, landing.y))
             self.assertEqual(game.state.location, "river")
             await pilot.press("f2")
             spatial = str(game.screen.query_one("#spatial-map", Static).content)

@@ -17,7 +17,7 @@ python -m pip install -r requirements-tui.txt
 python -m rpg --tui --save ashenfell.sqlite3
 ```
 
-- **F2** or `/map` shows your position, visited places, and locked routes. Select a nearby destination with the arrow keys and press Enter.
+- **F2** or `/map` shows your position, visited places, and locked routes. Click a nearby location to travel there, or use **Tab** to select it and **Enter** to travel. Use the arrow keys to pan the map.
 - **F3** or `/journal` opens the evidence board. Select a clue to see its source, location and certainty. **Compare linked clue** brings up a related clue you have already discovered. In model-enabled play, **Ask witness** opens the conversation with a suggested question when that witness is nearby.
 - **F6** or `/characters` opens the character board. Select a person to see where to find them, their testimony, and discovered evidence about them. In model-enabled play, **Talk to** opens a conversation with a nearby character.
 - Click **Views** or **Actions here** entries in the sidebar to open a panel or run a command. You can also focus a menu with Tab and select an entry with Enter.
