@@ -27,7 +27,7 @@ For local generation, run Ollama and select an installed local model using its e
 
 ## 3. Import, test, and revise
 
-1. In **Projects**, choose **Import draft**. Select the model's JSON and choose a separate author project filename such as `clocktower-project.json`. Studio validates the draft before creating and opening the project.
+1. In **Projects**, choose **Import draft**. Select the model's JSON and choose a separate author project filename such as `clocktower-project.json`. Studio validates the draft before creating and opening the project. The **Art** section gets a portrait slot for each character and a scene slot for each location, including when the draft omits art.
 2. If import fails, read the diagnostic and fix the draft JSON or ask the model to correct it using that message. Check that every clue and location referenced by a rule exists, that mandatory clues can actually be found, and that each authored route ends with the required evidence.
 3. Press **F5** to play the project from a fresh save. Try following the writing as a first-time player. If you get stuck, quit with **Ctrl+Q** and open **Playtest → Show walkthrough**. Compare the intended next action with what the player is told in the room or conversation.
 4. Use **Design** to revise any misleading line or clue. Save with **Ctrl+S**, run **Validate all variants**, and press **F5** again.
@@ -38,3 +38,15 @@ For local generation, run Ollama and select an installed local model using its e
    ```
 
 See the [Studio README](README.md) for the rest of the controls, including revision proposals, history, and the art gallery.
+
+## Write character dialogue
+
+In **Design → Characters**, give each character an `opening_question` that fits their `opening_reply`. Set `opening_aliases` to an array of alternate questions players are likely to type. The opening reply can reveal clues through the character's `reveals` field.
+
+Add follow-up dialogue under `topics`, an object keyed by topic ID. Each topic has a `question` and `reply` and can include a shorter menu `label` and a list of `aliases`. Set `fixed` to `true` to use the exact reply in character-voice mode. Use `requires_flags` to make a topic available after the player finds a clue. Playtest topic clicks and typed questions in `/chat <person>`.
+
+## Assign artwork
+
+Put your images next to the author project or in a subfolder such as `art`. Choose **Design → Open art gallery**, select a portrait or scene slot, and use **Browse for image** to assign or replace its image. Select a preview style and click **Use this style**. Switch slots to assign more images, then click **Done** and save the project with **Ctrl+S**. You can update each image's `alt` description in **Design → Art**. Empty slots stay in the author project and are skipped when you play or export.
+
+For an existing project, choose **Design → Add art slots** and select character portraits, location scenes, or both. **Open art gallery** offers the same dialog when the project has no slots. Studio fills in missing slots so you can assign images in the gallery or save the slots for later.
