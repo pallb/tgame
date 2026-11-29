@@ -1,7 +1,7 @@
 {
   "author_schema": 1,
   "id": "lantern_at_low_tide",
-  "version": 1,
+  "version": 2,
   "title": "Lantern at Low Tide",
   "brief": {
     "premise": "The harbor warning light went dark at the worst moment. Find out who moved it before the tide comes in.",
@@ -295,7 +295,8 @@
       "alt": "Oren wears a gold cap and a green coat.",
       "width": 12,
       "height": 7,
-      "mode": "ascii"
+      "mode": "ascii",
+      "style": "ansi256"
     }
   ],
   "puzzle_variants": {
